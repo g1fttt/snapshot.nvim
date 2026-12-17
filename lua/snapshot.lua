@@ -63,7 +63,8 @@ end
 ---@field font string? Installed font family name (default: JetBrains Mono)
 ---@field background string? Background color in hex format (default: from Normal highlight group)
 ---@field foreground string? Default text color in hex format (default: from Normal highlight group)
----@field clipboard boolean? Enable saving snapshot to clipboard
+---@field clipboard boolean? Enable saving snapshot to clipboard (default: true)
+---@field save_to_disk boolean? Save snapshot image to disk (default: true)
 ---@field shadow boolean? Enable shadow effect (default: true)
 ---@field traffic_lights boolean? Show macOS-style window controls above the code (default: false)
 ---@field show_file_path boolean? Show the captured buffer's relative file path in a header (default: false)
@@ -79,6 +80,7 @@ local config = {
   line_height = 28,
   font_size = 24,
   clipboard = true,
+  save_to_disk = true,
   shadow = true,
   traffic_lights = false,
   show_file_path = false,
@@ -396,6 +398,16 @@ end
 ---@param range table? Command line range and optional Visual selection
 M.snapshot = function(opts, range)
   local final_config = vim.tbl_deep_extend("force", M.config, opts or {})
+  if opts and type(opts.output_path) == "string" and opts.output_path ~= "" and opts.save_to_disk == nil then
+    final_config.save_to_disk = true
+  end
+  if not final_config.save_to_disk and not final_config.clipboard then
+    vim.notify(
+      "Failed to generate snapshot: at least one of save_to_disk or clipboard must be enabled",
+      vim.log.levels.ERROR
+    )
+    return nil
+  end
   local bufnr = vim.api.nvim_get_current_buf()
   local start_line_num = range and range.line1 or 1
   final_config.start_line = final_config.start_line or start_line_num
@@ -468,20 +480,30 @@ M.snapshot = function(opts, range)
   end
 
   local output_path = output:gsub("\r?\n$", "")
-  if status ~= 0 or not sent or bytes == 0 or output_path == "" then
+  local failed = status ~= 0 or not sent or bytes == 0 or (final_config.save_to_disk and output_path == "")
+  if failed then
     local detail = vim.trim(errors)
     if detail == "" then
-      detail = "generator exited without a saved path (status " .. status .. ")"
+      if final_config.save_to_disk then
+        detail = "generator exited without a saved path (status " .. status .. ")"
+      else
+        detail = "generator exited with status " .. status
+      end
     end
     vim.notify("Failed to generate snapshot: " .. detail, vim.log.levels.ERROR)
     return nil
   end
-  if errors ~= "" then
+  if vim.trim(errors) ~= "" then
     vim.notify(vim.trim(errors), vim.log.levels.WARN)
   end
 
-  vim.notify("Snapshot saved to: " .. output_path, vim.log.levels.INFO)
-  return output_path
+  if final_config.save_to_disk then
+    vim.notify("Snapshot saved to: " .. output_path, vim.log.levels.INFO)
+    return output_path
+  end
+
+  vim.notify("Snapshot copied to clipboard", vim.log.levels.INFO)
+  return true
 end
 
 return M

@@ -70,6 +70,8 @@ struct Config {
     foreground: String,
     #[serde(default = "default_clipboard")]
     clipboard: bool,
+    #[serde(default = "default_save_to_disk")]
+    save_to_disk: bool,
     #[serde(default = "default_shadow")]
     shadow: bool,
     #[serde(default)]
@@ -105,6 +107,9 @@ fn default_foreground() -> String {
     "#abb2bf".to_string()
 }
 fn default_clipboard() -> bool {
+    true
+}
+fn default_save_to_disk() -> bool {
     true
 }
 fn default_shadow() -> bool {
@@ -753,7 +758,44 @@ fn save_image(image: &RgbaImage, config: &Config) -> Result<PathBuf> {
     save_generated_png(image, &directory, &timestamp)
 }
 
+fn write_outputs<F, Out, Err>(
+    image: &RgbaImage,
+    config: &Config,
+    copy_fn: F,
+    stdout: &mut Out,
+    stderr: &mut Err,
+) -> Result<()>
+where
+    F: FnOnce(&RgbaImage) -> Result<()>,
+    Out: Write,
+    Err: Write,
+{
+    ensure!(
+        config.save_to_disk || config.clipboard,
+        "At least one of save_to_disk or clipboard must be enabled"
+    );
+
+    if config.save_to_disk {
+        let saved_path = save_image(image, config)?;
+        if config.clipboard {
+            if let Err(error) = copy_fn(image) {
+                let _ = writeln!(stderr, "Warning: {error}");
+            }
+        }
+        writeln!(stdout, "{}", saved_path.display())?;
+    } else {
+        copy_fn(image)?;
+    }
+
+    Ok(())
+}
+
 fn generate_image(input: Input) -> Result<()> {
+    ensure!(
+        input.config.save_to_disk || input.config.clipboard,
+        "At least one of save_to_disk or clipboard must be enabled"
+    );
+
     let render = build_render_config(&input.config)?;
     let font = load_font(input.config.font.as_deref())?;
 
@@ -762,15 +804,13 @@ fn generate_image(input: Input) -> Result<()> {
     let card = apply_card_effects(card, &input.config, &render, layout.traffic_light_center_y);
     let image = finalize_output(&card, &input.config, &render);
 
-    let saved_path = save_image(&image, &input.config)?;
-    if input.config.clipboard {
-        copy_to_clipboard(&image).unwrap_or_else(|error| {
-            eprintln!("Warning: {error}");
-        });
-    }
-
-    println!("{}", saved_path.display());
-    Ok(())
+    write_outputs(
+        &image,
+        &input.config,
+        copy_to_clipboard,
+        &mut io::stdout(),
+        &mut io::stderr(),
+    )
 }
 
 fn main() -> Result<()> {
@@ -787,12 +827,14 @@ fn main() -> Result<()> {
 mod tests {
     use super::{
         apply_card_effects, build_render_config, load_named_font, normalize_index,
-        normalize_span_range, render_scale, save_generated_png, Config, PreparedLine,
-        PreparedSegment,
+        normalize_span_range, render_scale, save_generated_png, write_outputs, Config,
+        PreparedLine, PreparedSegment,
     };
     use ab_glyph::Font;
+    use anyhow::anyhow;
     use fontdb::Database;
     use image::{Rgba, RgbaImage};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn base_config() -> Config {
         Config {
@@ -806,6 +848,7 @@ mod tests {
             background: "#282c34".to_string(),
             foreground: "#abb2bf".to_string(),
             clipboard: false,
+            save_to_disk: true,
             shadow: true,
             traffic_lights: false,
             line_numbers: false,
@@ -830,6 +873,134 @@ mod tests {
     fn traffic_lights_are_off_when_omitted() {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert!(!config.traffic_lights);
+    }
+
+    #[test]
+    fn save_to_disk_is_on_when_omitted() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(config.save_to_disk);
+    }
+
+    #[test]
+    fn clipboard_only_copies_without_saving_to_disk() {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "snapshot-generator-clipboard-only-{}-{id}",
+            std::process::id()
+        ));
+        let mut config = base_config();
+        config.save_to_disk = false;
+        config.clipboard = true;
+        config.output_path = Some(directory.join("image.png").to_string_lossy().into_owned());
+
+        let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        let mut copied = false;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        write_outputs(
+            &image,
+            &config,
+            |img| {
+                copied = img.dimensions() == (2, 2);
+                Ok(())
+            },
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+
+        assert!(copied);
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn clipboard_only_propagates_clipboard_error() {
+        let mut config = base_config();
+        config.save_to_disk = false;
+        config.clipboard = true;
+
+        let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let error = write_outputs(
+            &image,
+            &config,
+            |_| Err(anyhow!("clipboard unavailable")),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("clipboard unavailable"));
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn save_to_disk_warns_when_clipboard_fails() {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "snapshot-generator-warn-clipboard-{}-{id}",
+            std::process::id()
+        ));
+        let output = directory.join("image.png");
+        let mut config = base_config();
+        config.save_to_disk = true;
+        config.clipboard = true;
+        config.output_path = Some(output.to_string_lossy().into_owned());
+
+        let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        write_outputs(
+            &image,
+            &config,
+            |_| Err(anyhow!("clipboard unavailable")),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+
+        let saved_exists = output.exists();
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(saved_exists);
+        assert_eq!(
+            String::from_utf8(stdout).unwrap().trim(),
+            output.to_string_lossy()
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("Warning: clipboard unavailable"));
+    }
+
+    #[test]
+    fn rejects_disabling_both_save_to_disk_and_clipboard() {
+        let mut config = base_config();
+        config.save_to_disk = false;
+        config.clipboard = false;
+
+        let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let error =
+            write_outputs(&image, &config, |_| Ok(()), &mut stdout, &mut stderr).unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("At least one of save_to_disk or clipboard must be enabled"));
     }
 
     #[test]

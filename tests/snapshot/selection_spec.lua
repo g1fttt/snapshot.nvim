@@ -172,6 +172,80 @@ vim.cmd("Snapshot [true]")
 vim.notify = notify
 assert(payload == nil and message:find("Invalid JSON arguments", 1, true), "Snapshot accepts a JSON config object")
 
+-- Clipboard-only mode succeeds with empty stdout and returns true
+local saved_config = vim.deepcopy(snapshot.config)
+local notifications = {}
+vim.notify = function(output, level)
+  notifications[#notifications + 1] = { message = output, level = level }
+end
+vim.fn.jobwait = function()
+  callbacks.on_stdout(1, { "" })
+  callbacks.on_stderr(1, { "" })
+  return { 0 }
+end
+local clipboard_result = snapshot.snapshot({ save_to_disk = false })
+assert(clipboard_result == true, "Clipboard-only snapshot must return true on success")
+assert(payload.config.save_to_disk == false and payload.config.clipboard == true, vim.inspect(payload.config))
+assert(
+  notifications[#notifications].message == "Snapshot copied to clipboard"
+    and notifications[#notifications].level == vim.log.levels.INFO,
+  vim.inspect(notifications[#notifications])
+)
+
+-- Clipboard-only mode reports generator error and returns nil
+vim.fn.jobwait = function()
+  callbacks.on_stdout(1, { "" })
+  callbacks.on_stderr(1, { "Error: Failed to copy to clipboard", "" })
+  return { 1 }
+end
+local failed_result = snapshot.snapshot({ save_to_disk = false })
+assert(failed_result == nil, "Clipboard-only failure must return nil")
+assert(
+  notifications[#notifications].message:find("Failed to copy to clipboard", 1, true)
+    and notifications[#notifications].level == vim.log.levels.ERROR,
+  vim.inspect(notifications[#notifications])
+)
+
+-- Explicit output_path overrides save_to_disk = false in setup config
+snapshot.config.save_to_disk = false
+vim.fn.jobwait = function()
+  callbacks.on_stdout(1, { "/tmp/out.png", "" })
+  callbacks.on_stderr(1, { "" })
+  return { 0 }
+end
+vim.cmd('Snapshot {"output_path":"/tmp/out.png"}')
+assert(payload.config.save_to_disk == true, "Explicit output_path must enable save_to_disk for the call")
+assert(payload.config.output_path == "/tmp/out.png", vim.inspect(payload.config))
+
+-- Explicit save_to_disk = false overrides output_path in setup config
+snapshot.config.save_to_disk = true
+snapshot.config.output_path = "/tmp/default.png"
+vim.fn.jobwait = function()
+  callbacks.on_stdout(1, { "" })
+  callbacks.on_stderr(1, { "" })
+  return { 0 }
+end
+vim.cmd('Snapshot {"save_to_disk":false}')
+assert(payload.config.save_to_disk == false, "Explicit save_to_disk=false disables saving")
+
+-- Disabling both save_to_disk and clipboard errors before starting the generator
+local started_jobs = 0
+vim.fn.jobstart = function(_, options)
+  started_jobs = started_jobs + 1
+  callbacks = options
+  return 1
+end
+local invalid_result = snapshot.snapshot({ save_to_disk = false, clipboard = false })
+assert(invalid_result == nil, "Disabling both outputs must return nil")
+assert(started_jobs == 0, "Generator must not be started when both save_to_disk and clipboard are false")
+assert(
+  notifications[#notifications].message:find("at least one of save_to_disk or clipboard must be enabled", 1, true)
+    and notifications[#notifications].level == vim.log.levels.ERROR,
+  vim.inspect(notifications[#notifications])
+)
+
+snapshot.config = saved_config
+vim.notify = notify
 vim.fn.executable = executable
 for name, fn in pairs(original) do
   vim.fn[name] = fn

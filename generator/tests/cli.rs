@@ -327,3 +327,47 @@ fn rejects_zero_sized_and_oversized_images_before_saving() {
         assert!(!fixture.directory.join("image.png").exists());
     }
 }
+
+#[test]
+fn rejects_disabling_both_save_to_disk_and_clipboard() {
+    let fixture = Fixture::new();
+    let input = json!({
+        "lines": [{ "text": "A", "spans": [] }],
+        "config": {
+            "output_path": "unused/image.png",
+            "save_to_disk": false,
+            "clipboard": false,
+        },
+    });
+    let result = fixture.run(&input.to_string());
+
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("At least one of save_to_disk or clipboard must be enabled"),
+        "{error}"
+    );
+    assert!(!fixture.directory.join("unused").exists());
+}
+
+#[test]
+fn clipboard_only_does_not_create_output_files() {
+    let fixture = Fixture::new();
+    let input = json!({
+        "lines": [{ "text": "A", "spans": [] }],
+        "config": {
+            "output_path": "unused/image.png",
+            "save_to_disk": false,
+            "clipboard": true,
+        },
+    });
+    let result = fixture.run(&input.to_string());
+
+    assert!(!fixture.directory.join("unused").exists());
+    assert!(result.stdout.is_empty());
+    if !result.status.success() {
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("clipboard"), "{error}");
+    }
+}

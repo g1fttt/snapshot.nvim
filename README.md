@@ -41,6 +41,7 @@ return {
         --outer_background = "#ffffff", -- use #00000000 for transparent
         --outer_padding = 15,
         --clipboard = true,
+        --save_to_disk = true,
     })
   end,
 }
@@ -60,6 +61,8 @@ Set `font` to an installed font family name in setup or run `:Snapshot {"font":"
 Set `indent_guides = true` in setup or run `:Snapshot {"indent_guides":true}` for one capture. Guides follow the buffer's `shiftwidth` and tab settings. A guide continues across blank lines when both surrounding lines share that indentation level.
 
 Use `snapshot_dir` to choose the directory for timestamped PNGs. Set `output_path` to an explicit image file, an existing directory, or a new directory marked by a trailing slash. JPEG output flattens transparency onto white.
+
+Set `save_to_disk = false` in setup or run `:Snapshot {"save_to_disk":false}` for a clipboard-only capture without writing files to disk. Passing an explicit `output_path` in a command (such as `:Snapshot {"output_path":"out.png"}`) saves to that path for that capture even when `save_to_disk` is disabled in setup. At least one of `save_to_disk` or `clipboard` must be enabled.
 
 The generator limits each image to 40 million pixels, including padding and shadow.
 
